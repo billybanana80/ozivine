@@ -1,0 +1,6 @@
+requests
+pywidevine
+lxml
+pyyaml
+rich
+PyJWT

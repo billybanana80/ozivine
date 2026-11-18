@@ -1,0 +1,38 @@
+downloads_path: "C:/YourPath/" # Example paths
+wvd_device_path: "C:/YourPath/wvd/your_device_name.wvd"
+cookies_path: "C:/YourPath/Ozivine/cookies/cookies.txt"
+update_checks: true
+download:
+  auto_confirm: false
+credentials:
+  10play: username:password # Replace with your own credentials  
+  sbs: username:password
+  tvnz: user@eaxmple.com:none # only email is required for OTP
+proxy:
+  enabled: false
+  provider_order:
+  - surfsharkvpn
+  - nordvpn
+  services:
+    abciview: false
+    brollie: false
+    7plus: false
+    9now: false
+    10play: true
+    sbs: false
+    mplus: true
+    threenow: false
+    tvnz: false
+proxy_providers:
+  surfsharkvpn:
+    password: # Replace with your own Surfshark OpenVPN credentials
+    server_map:
+      NZ: https://username:password@nz-akl.prod.surfshark.com:443 # Leave as is
+      AU: https://username:password@au-syd.prod.surfshark.com:443 # Leave as is
+    username: # Replace with your own Surfshark OpenVPN credentials
+  nordvpn:
+    password: # Replace with your own Nord OpenVPN credentials
+    server_map:
+      NZ: https://username:password@nz136.proxy.nordvpn.com:89 # Leave as is
+      AU: https://username:password@au1113.proxy.nordvpn.com:89 # Leave as is
+    username: # Replace with your own Nord OpenVPN credentials

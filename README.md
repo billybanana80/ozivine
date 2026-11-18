@@ -383,4 +383,3 @@ On the first playback request, Ozivine sends an OTP code to that email address a
 
 1. This project is purely for educational purposes and does not condone piracy.
 2. RSA key pair required for key derivation is not included in this project.
-
