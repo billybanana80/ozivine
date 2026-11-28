@@ -7,6 +7,7 @@ import re
 import os
 import random
 import time
+import tempfile
 import hmac
 import hashlib
 from urllib.parse import urljoin, urlparse
@@ -54,50 +55,67 @@ def _extract_segment_urls(media_m3u8_text: str, media_m3u8_url: str):
 
 def _tiny_get_ok(url: str, timeout=8) -> bool:
     try:
-        r = requests.get(
-            url,
-            timeout=timeout,
+        with requests.get(
+            url, timeout=timeout,
             headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
-                     "Range": "bytes=0-1"},  # try to fetch 1–2 bytes
-            stream=True,
-            allow_redirects=True,
-        )
-        return r.status_code in (200, 206)
-    except Exception:
+                     "Range": "bytes=0-1"},
+            stream=True, allow_redirects=True,
+        ) as response:
+            return response.status_code in (200, 206)
+    except requests.RequestException:
         return False
+
+
+def probe_playlist_ok(text, base_url="", timeout=10):
+    """Check content samples and keys, excluding DAI advertising segments.
+
+    This checks HTTP availability, not decoded resolution or decryptability.
+    """
+    segments = [url for url in _extract_segment_urls(text, base_url)
+                if urlparse(url).hostname != "redirector.googlevideo.com"]
+    if not segments:
+        return False
+    keys = set()
+    for line in text.splitlines():
+        if line.strip().startswith("#EXT-X-KEY:"):
+            attrs = parse_m3u8_attributes(line.split(":", 1)[1])
+            if attrs.get("METHOD") != "NONE" and attrs.get("URI"):
+                keys.add(urljoin(base_url, attrs["URI"]))
+    indices = {0, len(segments) // 2, len(segments) - 1}
+    return all(_tiny_get_ok(url, timeout) for url in sorted(keys)) and all(
+        _tiny_get_ok(segments[index], timeout) for index in sorted(indices)
+    )
+
 
 def probe_segment_ok(m3u8_source: str, timeout=10) -> bool:
-    """
-    Robust probe: test ~3 segments (first/middle/near-end) with tiny GET requests.
-    Works for local .m3u8 paths and remote URLs.
-    """
     try:
-        if os.path.exists(m3u8_source):  # local file
-            with open(m3u8_source, "r", encoding="utf-8", errors="ignore") as f:
-                text = f.read()
-            base_url = ""
-        else:  # remote
-            r = requests.get(m3u8_source, timeout=timeout, headers={
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
-            })
-            r.raise_for_status()
-            text = r.text
-            base_url = m3u8_source
-
-        segs = _extract_segment_urls(text, base_url)
-        if not segs:
-            return False
-
-        # pick indices to test
-        idxs = {0, len(segs) // 2, max(0, len(segs) - 2)}
-        ok = True
-        for i in sorted(idxs):
-            if not _tiny_get_ok(segs[i], timeout=timeout):
-                ok = False
-                break
-        return ok
-    except Exception:
+        if os.path.exists(m3u8_source):
+            with open(m3u8_source, encoding="utf-8") as file:
+                return probe_playlist_ok(file.read(), timeout=timeout)
+        return probe_playlist_ok(fetch_text(m3u8_source, timeout), m3u8_source, timeout)
+    except (OSError, requests.RequestException):
         return False
+
+
+def rewrite_fhd_playlist(text, playlist_url):
+    """Rewrite rendition tokens in media AND key URIs; preserve HLS tags/IVs."""
+    def rewrite_uri(uri):
+        absolute = urljoin(playlist_url, uri)
+        if urlparse(absolute).hostname == "redirector.googlevideo.com":
+            return absolute
+        return re.sub(r"-(?:750000|1500000|3000000)(?=\D|$)", "-5000000", absolute)
+
+    lines = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped and not stripped.startswith("#"):
+            line = rewrite_uri(stripped)
+        elif stripped.startswith(("#EXT-X-KEY:", "#EXT-X-MAP:")):
+            line = re.sub(r'URI="([^"]+)"',
+                          lambda match: 'URI="' + rewrite_uri(match.group(1)) + '"', line)
+        lines.append(line)
+    return "\n".join(lines) + "\n"
+
 
 def parse_master_variants(master_text: str, master_url: str):
     """
@@ -359,25 +377,15 @@ def save_external_subtitles(subtitles, downloads_path, formatted_file_name):
             file.write(content)
         print(f"{bcolors.OKGREEN}{icons.ICON_SUCCESS} Subtitle saved:{bcolors.ENDC} {path}")
 
-def get_available_streams(master_url: str):
-    streams = [
-        {
-            "type": "Vid",
-            "resolution": "1920x1080",
-            "bitrate": "5000 Kbps",
-            "codec": "H.264",
-            "lang": "-",
-        }
-    ]
-    seen = {(stream["type"], stream["resolution"], stream["bitrate"], stream["codec"], stream["lang"]) for stream in streams}
-
-    for stream in get_master_streams(master_url):
-        stream_key = (stream["type"], stream["resolution"], stream["bitrate"], stream["codec"], stream["lang"])
-        if stream_key not in seen:
-            streams.append(stream)
-            seen.add(stream_key)
-
+def get_available_streams(master_url: str, fhd_available=False):
+    streams = get_master_streams(master_url)
+    if fhd_available and not any(stream["resolution"] == "1920x1080" for stream in streams):
+        streams.append({
+            "type": "Vid", "resolution": "1920x1080", "bitrate": "5000 Kbps",
+            "codec": "H.264", "lang": "-",
+        })
     return sorted(streams, key=stream_sort_key)
+
 
 def build_action_master_m3u8(fhd_m3u8_file_path, master_m3u8_url, downloads_path):
     try:
@@ -736,45 +744,20 @@ def get_stream_manifest(content_source_id, video_id, dai_auth_token, episode_url
         return None
 
 
-# Function to download the master M3U8 manifest and select 960x540 variant
 def download_and_select_variant(manifest_url):
-    response = requests.get(manifest_url)
-    if response.status_code == 200:
-        manifest_content = response.text
-        # Find 960x540 variant
-        pattern = re.compile(r'RESOLUTION=960x540[^\n]+\n(https?://[^\s]+)', re.MULTILINE)
-        match = pattern.search(manifest_content)
-        if match:
-            return match.group(1)
-        else:
-            print(f"{bcolors.FAIL}960x540 variant not found in manifest{bcolors.ENDC}")
-            return None
-    else:
-        print(f"{bcolors.FAIL}Failed to download manifest: {response.status_code}{bcolors.ENDC}")
-        return None
+    """Use the highest advertised source with a known rendition token."""
+    variants = parse_master_variants(fetch_text(manifest_url), manifest_url)
+    return next((variant["url"] for variant in variants
+                 if variant["height"] in (720, 540, 360)), None)
 
-# Function to modify the variant M3U8 content and save with proper filename
+
 def modify_and_save_m3u8(variant_url, downloads_path):
-    response = requests.get(variant_url)
-    if response.status_code == 200:
-        m3u8_content = response.text
-
-        # Replace both styles of 1500000 references with 5000000
-        modified_content = m3u8_content.replace("TEN-1500000", "TEN-5000000")
-        modified_content = re.sub(r"(?<=-)(1500000)(?=-\d+\.ts)", "5000000", modified_content)
-
-        # Extract the last part of the URL for naming
-        filename = variant_url.split('/')[-1]  # e.g., b26a8d0b034d10102de54935d6e484bb.m3u8
-        local_m3u8_file = os.path.join(downloads_path, filename)
-
-        # Save the modified content to the file
-        with open(local_m3u8_file, 'w') as file:
-            file.write(modified_content)
-
-        return local_m3u8_file, variant_url  # Return both local path and the original variant URL
-    else:
-        print(f"{bcolors.FAIL}Failed to fetch the variant m3u8 file. Status: {response.status_code}{bcolors.ENDC}")
-        return None, None
+    content = rewrite_fhd_playlist(fetch_text(variant_url), variant_url)
+    os.makedirs(TEMP_DIR, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", suffix=".m3u8",
+                                     prefix="10play_fhd_", dir=TEMP_DIR, delete=False) as file:
+        file.write(content)
+        return file.name, variant_url
 
 
 # Function to format the filename based on video details
@@ -860,7 +843,7 @@ def print_info_metadata(video_data):
 
 def display_info(m3u8_file_path, formatted_file_name, master_m3u8_url, original_variant_url, subtitles=None, metadata=None):
     print(f"{bcolors.LIGHTBLUE}FHD M3U8 File: {bcolors.ENDC}{m3u8_file_path}")
-    print_streams(get_available_streams(master_m3u8_url))
+    print_streams(get_available_streams(master_m3u8_url, probe_segment_ok(m3u8_file_path)))
     print_external_subtitles(subtitles or [])
     print_info_metadata(metadata or {})
     print(f"\n{bcolors.YELLOW}Suggested filename: {bcolors.ENDC}{formatted_file_name}.mkv")
@@ -908,85 +891,85 @@ def display_download_command(m3u8_file_path, formatted_file_name, downloads_path
     final_save_name = apply_quality_to_filename(formatted_file_name, quality)
     action_master_path = None
 
-    print(f"{bcolors.LIGHTBLUE}FHD M3U8 File: {bcolors.ENDC}{m3u8_file_path}")
-
-    if mode == "interactive":
-        action_master_path = build_action_master_m3u8(m3u8_file_path, master_m3u8_url, downloads_path)
-        if action_master_path:
-            use_source = action_master_path
-            print(f"{bcolors.LIGHTBLUE}ACTION M3U8 File: {bcolors.ENDC}{action_master_path}")
-        else:
-            print(f"{bcolors.WARNING}Could not build action master; using FHD media playlist directly.{bcolors.ENDC}")
-
-    # Pre-flight probe: if it looks bad, pre-switch to master best
-    preflight_failed = False if mode == "interactive" else not probe_segment_ok(m3u8_file_path)
-    if preflight_failed:
-        print(f"{bcolors.YELLOW}{icons.ICON_INFO} Preferred 1080p stream is not available; trying next best stream instead.{bcolors.ENDC}")
-        best_url, best_h = pick_best_variant(master_m3u8_url)
-        if best_url:
-            use_source = best_url
-            if best_h and not quality:
-                final_save_name = replace_resolution_tag(formatted_file_name, best_h)
-            print(f"{bcolors.OKGREEN}Selected stream:{bcolors.ENDC} {best_h or 'unknown'}p")
-            print(f"{bcolors.OKBLUE}Selected M3U8 URL:{bcolors.ENDC} {best_url}")
-        else:
-            print(f"{bcolors.FAIL}Could not pick an alternate stream from the master playlist.{bcolors.ENDC}")
-
-    # Build command
-    subtitle_selector = "--select-subtitle all" if save_subs else "--drop-subtitle all"
-    selectors = "" if mode == "interactive" else f"{video_selector(quality)} --select-audio best {subtitle_selector} "
-    download_command = build_download_command(use_source, downloads_path, final_save_name, mode, quality, save_subs)
-    download_command = append_downloader_proxy(download_command)
-    print(f"{bcolors.YELLOW}DOWNLOAD COMMAND:{bcolors.ENDC}")
-    print(mask_proxy_command(download_command))
-    if save_subs:
-        print_external_subtitles(subtitles or [])
-
-    download_ok = False
-    if confirm_download("Do you wish to download? Y or N: ", auto_confirm=auto_confirm, auto_download=auto_download):
-        # First attempt
-        print(f"{bcolors.LIGHTBLUE}{icons.ICON_INFO} Download starting{bcolors.ENDC}")
-        result = subprocess.run(download_command, shell=True)
-        download_ok = result.returncode == 0
-        if result.returncode != 0 and not preflight_failed:
-            if expected_output_exists(downloads_path, final_save_name):
-                print(f"{bcolors.WARNING}Downloader returned an error after output was created; skipping fallback.{bcolors.ENDC}")
-                if save_subs:
-                    save_external_subtitles(subtitles or [], downloads_path, final_save_name)
-                cleanup_temp_m3u8(action_master_path, m3u8_file_path)
-                print(f"{bcolors.OKGREEN}{icons.ICON_SUCCESS} Download complete{bcolors.ENDC}")
-                return
-
-            # Runtime fallback: if we *thought* the playlist was fine but the tool failed (404, etc.)
+    try:
+        print(f"{bcolors.LIGHTBLUE}FHD M3U8 File: {bcolors.ENDC}{m3u8_file_path}")
+    
+        if mode == "interactive":
+            action_master_path = build_action_master_m3u8(m3u8_file_path, master_m3u8_url, downloads_path)
+            if action_master_path:
+                use_source = action_master_path
+                print(f"{bcolors.LIGHTBLUE}ACTION M3U8 File: {bcolors.ENDC}{action_master_path}")
+            else:
+                print(f"{bcolors.WARNING}Could not build action master; using FHD media playlist directly.{bcolors.ENDC}")
+    
+        # Pre-flight probe: if it looks bad, pre-switch to master best
+        preflight_failed = False if mode == "interactive" else not probe_segment_ok(m3u8_file_path)
+        if preflight_failed:
             print(f"{bcolors.YELLOW}{icons.ICON_INFO} Preferred 1080p stream is not available; trying next best stream instead.{bcolors.ENDC}")
             best_url, best_h = pick_best_variant(master_m3u8_url)
             if best_url:
-                fallback_save = final_save_name if quality else replace_resolution_tag(formatted_file_name, best_h or 720)
-                fb_cmd = (
-                    f'N_m3u8DL-RE "{best_url}" '
-                    f'--ad-keyword redirector.googlevideo.com '
-                    f'{selectors}'
-                    f'-mt -M format=mkv --save-dir "{downloads_path}" --save-name "{fallback_save}"'
-                )
-                fb_cmd = append_downloader_proxy(fb_cmd)
-                print(f"{bcolors.YELLOW}DOWNLOAD COMMAND:{bcolors.ENDC}")
-                print(mask_proxy_command(fb_cmd))
-                fallback_result = subprocess.run(fb_cmd, shell=True)
-                if fallback_result.returncode == 0:
-                    final_save_name = fallback_save
-                    download_ok = True
+                use_source = best_url
+                if best_h:
+                    final_save_name = replace_resolution_tag(formatted_file_name, best_h)
+                print(f"{bcolors.OKGREEN}Selected stream:{bcolors.ENDC} {best_h or 'unknown'}p")
+                print(f"{bcolors.OKBLUE}Selected M3U8 URL:{bcolors.ENDC} {best_url}")
             else:
                 print(f"{bcolors.FAIL}Could not pick an alternate stream from the master playlist.{bcolors.ENDC}")
+                return
+    
+        # Build command
+        subtitle_selector = "--select-subtitle all" if save_subs else "--drop-subtitle all"
+        # A media playlist has no master resolution metadata to select by.
+        download_command = build_download_command(use_source, downloads_path, final_save_name, mode, None, save_subs)
+        print(f"{bcolors.YELLOW}DOWNLOAD COMMAND:{bcolors.ENDC}")
+        print(mask_proxy_command(download_command))
+        if save_subs:
+            print_external_subtitles(subtitles or [])
+    
+        download_ok = False
+        if confirm_download("Do you wish to download? Y or N: ", auto_confirm=auto_confirm, auto_download=auto_download):
+            # First attempt
+            print(f"{bcolors.LIGHTBLUE}{icons.ICON_INFO} Download starting{bcolors.ENDC}")
+            result = subprocess.run(download_command, shell=True)
+            download_ok = result.returncode == 0
+            if result.returncode != 0 and not preflight_failed:
+                if expected_output_exists(downloads_path, final_save_name):
+                    print(f"{bcolors.WARNING}Downloader returned an error after output was created; skipping fallback.{bcolors.ENDC}")
+                    if save_subs:
+                        save_external_subtitles(subtitles or [], downloads_path, final_save_name)
+                    print(f"{bcolors.OKGREEN}{icons.ICON_SUCCESS} Download complete{bcolors.ENDC}")
+                    return
+    
+                # Runtime fallback: if we *thought* the playlist was fine but the tool failed (404, etc.)
+                print(f"{bcolors.YELLOW}{icons.ICON_INFO} Preferred 1080p stream is not available; trying next best stream instead.{bcolors.ENDC}")
+                best_url, best_h = pick_best_variant(master_m3u8_url)
+                if best_url:
+                    fallback_save = replace_resolution_tag(formatted_file_name, best_h or 720)
+                    fb_cmd = (
+                        f'N_m3u8DL-RE "{best_url}" '
+                        f'--ad-keyword redirector.googlevideo.com '
+                        f'--select-video best --select-audio best {subtitle_selector} '
+                        f'-mt -M format=mkv --save-dir "{downloads_path}" --save-name "{fallback_save}"'
+                    )
+                    fb_cmd = append_downloader_proxy(fb_cmd)
+                    print(f"{bcolors.YELLOW}DOWNLOAD COMMAND:{bcolors.ENDC}")
+                    print(mask_proxy_command(fb_cmd))
+                    fallback_result = subprocess.run(fb_cmd, shell=True)
+                    if fallback_result.returncode == 0:
+                        final_save_name = fallback_save
+                        download_ok = True
+                else:
+                    print(f"{bcolors.FAIL}Could not pick an alternate stream from the master playlist.{bcolors.ENDC}")
+            if download_ok:
+                if save_subs:
+                    save_external_subtitles(subtitles or [], downloads_path, final_save_name)
+        else:
+            print(f"{bcolors.RED}{icons.ICON_FAILURE} Download Cancelled{bcolors.ENDC}")
+    
         if download_ok:
-            if save_subs:
-                save_external_subtitles(subtitles or [], downloads_path, final_save_name)
-    else:
-        print(f"{bcolors.RED}{icons.ICON_FAILURE} Download Cancelled{bcolors.ENDC}")
-
-    # Always delete local .m3u8
-    cleanup_temp_m3u8(action_master_path, m3u8_file_path)
-    if download_ok:
-        print(f"{bcolors.OKGREEN}{icons.ICON_SUCCESS} Download complete{bcolors.ENDC}")
+            print(f"{bcolors.OKGREEN}{icons.ICON_SUCCESS} Download complete{bcolors.ENDC}")
+    finally:
+        cleanup_temp_m3u8(action_master_path, m3u8_file_path)
 
 
 # Function to extract video ID from URL
@@ -1554,21 +1537,45 @@ def main(video_url, downloads_path, credentials, mode="auto", export_list=False,
                 display_master_download_command(manifest_url, formatted_file_name, downloads_path, mode, subtitles, auto_download, quality, auto_confirm, save_subs)
                 return
 
+            best_url, best_height = pick_best_variant(manifest_url)
+            if best_height and best_height >= 1080:
+                if mode == "info":
+                    display_master_info(manifest_url, replace_resolution_tag(formatted_file_name, best_height), subtitles, video_data)
+                else:
+                    display_master_download_command(manifest_url, formatted_file_name, downloads_path, mode, subtitles, auto_download, quality, auto_confirm, save_subs)
+                return
+
             variant_url = download_and_select_variant(manifest_url)
+            if mode == "info":
+                available = False
+                if variant_url:
+                    try:
+                        content = rewrite_fhd_playlist(fetch_text(variant_url), variant_url)
+                        available = probe_playlist_ok(content, variant_url)
+                    except requests.RequestException:
+                        pass
+                print(f"{bcolors.LIGHTBLUE}MASTER M3U8 URL: {bcolors.ENDC}{manifest_url}")
+                print_streams(get_available_streams(manifest_url, available))
+                if available:
+                    print("1080p: rewritten segment and key URLs are reachable; playback not verified.")
+                else:
+                    print("1080p: could not verify rewritten segment/key availability.")
+                    if best_height:
+                        formatted_file_name = replace_resolution_tag(formatted_file_name, best_height)
+                print_external_subtitles(subtitles)
+                print_info_metadata(video_data)
+                print(f"\n{bcolors.YELLOW}Suggested filename: {bcolors.ENDC}{formatted_file_name}.mkv")
+                return
             if variant_url:
                 local_m3u8_file, original_variant_url = modify_and_save_m3u8(variant_url, downloads_path)
                 if local_m3u8_file:
-                    # Print the original 960x540 URL and the local path
                     print(f"{bcolors.LIGHTBLUE}MASTER M3U8 URL: {bcolors.ENDC}{manifest_url}")
-                    print(f"{bcolors.LIGHTBLUE}SD M3U8 URL: {bcolors.ENDC}{original_variant_url}")
-                    if mode == "info":
-                        display_info(local_m3u8_file, formatted_file_name, manifest_url, original_variant_url, subtitles, video_data)
-                    else:
-                        display_download_command(local_m3u8_file, formatted_file_name, downloads_path, manifest_url, mode, subtitles, auto_download, quality, auto_confirm, save_subs)
+                    print(f"{bcolors.LIGHTBLUE}SOURCE M3U8 URL: {bcolors.ENDC}{original_variant_url}")
+                    display_download_command(local_m3u8_file, formatted_file_name, downloads_path, manifest_url, mode, subtitles, auto_download, quality, auto_confirm, save_subs)
                 else:
                     print(f"{bcolors.FAIL}{icons.ICON_FAILURE} Failed to modify and save the variant M3U8{bcolors.ENDC}")
             else:
-                print(f"{bcolors.FAIL}{icons.ICON_FAILURE} Failed to find 960x540 variant{bcolors.ENDC}")
+                print(f"{bcolors.FAIL}{icons.ICON_FAILURE} Failed to find a supported source variant{bcolors.ENDC}")
         else:
             print(f"{bcolors.FAIL}{icons.ICON_FAILURE} Failed to extract manifest URL{bcolors.ENDC}")
     else:

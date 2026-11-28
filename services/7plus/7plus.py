@@ -1242,13 +1242,31 @@ def season_episode_from_episode_id(episode_id):
 
     return f"S{season}E{int(episode):02d}"
 
-def season_episode_from_metadata(alt_tag, episode_id):
-    match = re.search(r'Season\s+(\d+)\s+Episode\s+(\d+)', alt_tag or "", re.IGNORECASE)
+def season_episode_from_metadata(metadata, episode_id):
+    """Return S/E from page metadata, falling back to the 7Plus episode ID."""
+    if isinstance(metadata, dict):
+        page_metadata = metadata.get("pageMetaData") or {}
+        featured = find_featured_metadata(metadata)
+        metadata_text = " ".join(
+            str(value or "")
+            for value in (
+                page_metadata.get("objectGraphImage", {}).get("altTag"),
+                page_metadata.get("pageTitle"),
+                page_metadata.get("description"),
+                featured.get("subtitle"),
+                featured.get("title"),
+                featured.get("shortSynopsis"),
+            )
+        )
+    else:
+        metadata_text = str(metadata or "")
+
+    match = re.search(r'Season\s+(\d+)\s+Episode\s+(\d+)', metadata_text, re.IGNORECASE)
     if not match:
-        match = re.search(r'\bS\s*(\d+)\s*E\s*(\d+)\b', alt_tag or "", re.IGNORECASE)
+        match = re.search(r'\bS\s*(\d+)\s*E\s*(\d+)\b', metadata_text, re.IGNORECASE)
     if match:
         season, episode = match.groups()
-        return f"S{season.zfill(2)}E{episode.zfill(2)}"
+        return f"S{int(season):02d}E{int(episode):02d}"
     return season_episode_from_episode_id(episode_id)
 
 def is_movie_metadata(show_response, episode_id):
@@ -1406,6 +1424,10 @@ def main(video_url, downloads_path, wvd_device_path, cookies_path, mode="auto", 
         _PRINT(f"{bcolors.FAIL}Failed to parse 7Plus show metadata: {e}{bcolors.ENDC}")
         return
 
-    season_episode_tag = "" if is_movie_metadata(show_response, episode_id) else season_episode_from_metadata(alt_tag, episode_id)
+    # Prefer explicit S/E metadata, but preserve the episode ID fallback for
+    # pages whose metadata only contains the air date (for example AGDS26-076).
+    season_episode_tag = season_episode_from_metadata(show_response, episode_id)
+    if not season_episode_tag and is_movie_metadata(show_response, episode_id):
+        season_episode_tag = ""
     get_download_command(info, show_title, season_episode_tag, downloads_path, wvd_device_path, mode, auto_download, show_response, quality, auto_confirm, save_subs)
     return

@@ -1,4 +1,5 @@
 requests
+curl_cffi
 pywidevine
 lxml
 pyyaml

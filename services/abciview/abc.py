@@ -735,6 +735,7 @@ def get_show_info(video_id, data=None):
     if data:
         show_title = data.get("showTitle", "UnknownShow").replace(" ", ".")
         title = data.get("title", "")
+        display_subtitle = data.get("displaySubtitle", "")
         status_title = data.get("status", {}).get("title", "")
         
         if status_title == "MOVIE":
@@ -746,7 +747,21 @@ def get_show_info(video_id, data=None):
                 episode = match.group(2).zfill(2)
                 formatted_title = f"{show_title}.S{season}E{episode}.1080p.ABCiView.WEB-DL.AAC2.0.H.264"
             else:
-                formatted_title = f"{show_title}.{title.replace(' ', '.')}.1080p.ABCiView.WEB-DL.AAC2.0.H.264"
+                season_match = re.search(r"\bS(\d{2,4})\b", title, re.IGNORECASE)
+                if not season_match:
+                    season_match = re.search(r"\bS(?:eries|eason)?\s*(\d{2,4})\b", display_subtitle, re.IGNORECASE)
+                episode_number = extract_episode_number({
+                    "displaySubtitle": display_subtitle,
+                    "title": title,
+                    "id": video_id,
+                })
+                if season_match and episode_number:
+                    season = season_match.group(1)
+                    episode_title = re.sub(r"^\s*S\d{2,4}\s*", "", title, flags=re.IGNORECASE).strip(" -")
+                    episode_title = episode_title.replace(" ", ".")
+                    formatted_title = f"{show_title}.S{season}E{episode_number:02d}.{episode_title}.1080p.ABCiView.WEB-DL.AAC2.0.H.264"
+                else:
+                    formatted_title = f"{show_title}.{title.replace(' ', '.')}.1080p.ABCiView.WEB-DL.AAC2.0.H.264"
         return safe_windows_filename(formatted_title)
     return "video"
 

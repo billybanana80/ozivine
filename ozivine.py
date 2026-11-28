@@ -39,7 +39,7 @@ for stream in (sys.stdout, sys.stderr):
 #   Full usage details and examples are in README.md.
 
 console = Console()
-__version__ = "4.3"  # Replace with the actual version
+__version__ = "4.7"
 GITHUB_REPO = "billybanana80/ozivine"
 SCRIPT_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = SCRIPT_DIR / "config.yaml"

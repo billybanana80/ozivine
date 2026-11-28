@@ -123,6 +123,10 @@ def safe_name(text):
     return text.strip(".").title()
 
 
+def equivalent_title(left, right):
+    return safe_name(left).casefold() == safe_name(right).casefold()
+
+
 def extract_title_path(video_url):
     """
     Supports:
@@ -715,6 +719,8 @@ def build_filename(video, resolution):
     name = safe_name(episode_name)
 
     if cty == "tvepisode" and season and episode:
+        if equivalent_title(show_title, episode_name):
+            return f"{show}.S{int(season):02}E{int(episode):02}.{resolution}.TVNZ.WEB-DL.AAC2.0.H.264"
         return f"{show}.S{int(season):02}E{int(episode):02}.{name}.{resolution}.TVNZ.WEB-DL.AAC2.0.H.264"
 
     if cty == "movie":

@@ -1,14 +1,6 @@
-<h3 align="center">Ozivine<br/>
-<sup>A Download Utility for Free Australian & NZ Streaming Services</sup></h3>
+<h3 align="center">Ozivine<br/> <sup>A Download Utility for Australian & NZ Streaming Services</sup></h3>
 
-<p align="center">
-    <a href="https://python.org">
-        <img src="https://img.shields.io/badge/python-3.9+-blue" alt="Python version">
-    </a>
-    <a href="https://docs.python.org/3/library/venv.html">
-        <img src="https://img.shields.io/badge/python-venv-blue" alt="Python virtual environments">
-    </a>
-</p>
+<p align="center"> <a href="https://python.org"> <img src="https://img.shields.io/badge/python-3.9+-blue" alt="Python version"> </a> <a href="https://docs.python.org/3/library/venv.html"> <img src="https://img.shields.io/badge/python-venv-blue" alt="Python virtual environments"> </a> </p>
 
 ## Features
 
@@ -36,8 +28,7 @@
 - [mp4decrypt](https://www.bento4.com/downloads/)
 - Valid Widevine CDM. This is not included.
 
-> [!TIP]
-> Windows users are recommended to use PowerShell 7 in Windows Terminal for the best experience.
+> [!TIP] Windows users are recommended to use PowerShell 7 in Windows Terminal for the best experience.
 
 ## Installation
 
@@ -47,15 +38,15 @@
 4. Create a `wvd` folder and place your `.wvd` file inside it, or set the path to your existing `.wvd` in `config.yaml`.
 5. Install the Python packages:
 
-```powershell
+```
 pip install -r requirements.txt
 ```
 
-6. Edit `config.yaml`.
+1. Edit `config.yaml`.
 
 Sample config:
 
-```yaml
+```
 downloads_path: "C:/Downloads/"
 wvd_device_path: "C:/Downloads/Ozivine/wvd/l3.wvd"
 cookies_path: "C:/Downloads/Ozivine/cookies/cookies.txt"
@@ -100,12 +91,7 @@ proxy_providers:
       NZ: https://username:password@nz136.proxy.nordvpn.com:89
 ```
 
-> [!TIP]
-> Clone the main branch to stay up to date:
->
-> ```powershell
-> git clone https://github.com/billybanana80/ozivine.git ozivine
-> ```
+> [!TIP] Clone the main branch to stay up to date:  ```powershell git clone https://github.com/billybanana80/ozivine.git ozivine ```
 
 ## Proxy Support
 
@@ -115,14 +101,11 @@ Surfshark VPN and NordVPN are supported out of the box. Other providers such as 
 
 Proxy routing is selected automatically from the input video URL:
 
-| Region | Services |
-| --- | --- |
-| AU | ABC iView, 7Plus, 9Now, 10, Brollie, SBS On Demand |
-| NZ | Maori+, ThreeNow, TVNZ |
+| Region | Services | | --- | --- | | AU | ABC iView, 7Plus, 9Now, 10, Brollie, SBS On Demand | | NZ | Maori+, ThreeNow, TVNZ |
 
 Set proxy support in `config.yaml`:
 
-```yaml
+```
 proxy:
   enabled: true
   provider_order:
@@ -152,7 +135,7 @@ Provider selection works like this:
 
 Example: use proxy for New Zealand services only:
 
-```yaml
+```
 proxy:
   enabled: true
   services:
@@ -169,7 +152,7 @@ proxy:
 
 Example Surfshark config:
 
-```yaml
+```
 proxy_providers:
   surfsharkvpn:
     username: your_service_username
@@ -191,7 +174,7 @@ When a proxy is active, Ozivine also passes it to `N_m3u8DL-RE` with `--custom-p
 
 The required Python packages have not been installed. Run:
 
-```powershell
+```
 pip install -r requirements.txt
 ```
 
@@ -216,11 +199,12 @@ Name the file for the service and set its path in `config.yaml`.
 
 Example:
 
-```yaml
+```
 cookies_path: "C:/Downloads/Ozivine/cookies/cookies.txt"
 ```
 
 Service notes:
+
 
 - ABC iView, 9Now, Brollie, ThreeNow and Maori+ can be used without an account.
 - 7Plus requires cookies from a logged-in free account.
@@ -233,64 +217,41 @@ Australian or New Zealand IP access is required depending on the service. Use a 
 
 Run Ozivine and paste a supported video URL:
 
-```powershell
+```
 python ozivine.py
 ```
 
 Or pass the URL directly:
 
-```powershell
+```
 python ozivine.py "https://www.9now.com.au/paramedics/season-5/episode-10"
 ```
 
 Supported service home pages:
 
-| Service | URL |
-| --- | --- |
-| ABC iView | https://iview.abc.net.au |
-| 7Plus | https://7plus.com.au |
-| 9Now | https://www.9now.com.au |
-| 10 | https://10.com.au |
-| Brollie | https://watch.brollie.com.au |
-| SBS On Demand | https://www.sbs.com.au/ondemand |
-| Maori+ | https://www.maoriplus.co.nz |
-| ThreeNow | https://www.threenow.co.nz |
-| TVNZ | https://www.tvnz.co.nz |
+| Service | URL | | --- | --- | | ABC iView | https://iview.abc.net.au | | 7Plus | https://7plus.com.au | | 9Now | https://www.9now.com.au | | 10 | https://10.com.au | | Brollie | https://watch.brollie.com.au | | SBS On Demand | https://www.sbs.com.au/ondemand | | Maori+ | https://www.maoriplus.co.nz | | ThreeNow | https://www.threenow.co.nz | | TVNZ | https://www.tvnz.co.nz |
 
 It is not necessary to play the video in the browser to obtain the page URL.
 
 At the end of the script, Ozivine prints the `N_m3u8DL-RE` command and asks whether you want to download.
 
-```text
+```
 Do you wish to download? Y or N:
 ```
 
 You can choose `Y` to download, choose `N` to skip, or copy the printed command and modify it yourself.
 
-> [!TIP]
-> See `N_m3u8DL-RE --morehelp select-video/audio/subtitle` for possible selection patterns.
+> [!TIP] See `N_m3u8DL-RE --morehelp select-video/audio/subtitle` for possible selection patterns.
 
 ### Download Modes
 
 Ozivine has these modes and download options:
 
-| Mode | Flags | Behaviour |
-| --- | --- | --- |
-| Auto | none | Builds the default best-quality command and asks whether to download. |
-| Info | `--info` or `-i` | Shows available streams, metadata and the suggested filename without downloading. |
-| Action | `--action` or `-a` | Builds a command without automatic stream selectors so `N_m3u8DL-RE` can prompt for manual choices. |
-| List | `--list` or `-l` | Lists available episodes for supported show URLs and temporarily saves episode metadata while rendering. |
-| Export | `--export` or `-x` | With list mode, exports episode labels and URLs to a text file in `export`. |
-| Download selector | `--download` or `-d` | With supported show URLs, downloads a selected episode, season, or range by selector. |
-| Batch | `--batch` or `-b` | Imports episode URLs from all text files in `export` and downloads them as one queue. |
-| Quality | `--quality` or `-q` | With auto, download selector, or batch mode, selects a video height such as `720` and uses that height in the generated filename. |
-| Subtitles | `--subs` or `-s` | Keeps service subtitles where implemented. This may retain subtitle tracks in the downloaded file or save an external sidecar subtitle, depending on the service. |
-| Auto-confirm | `--yes` or `-y` | Automatically answers yes to download prompts for the current run. |
-| Clear cache | `--clear-cache` or `-c` | Clears known cached service tokens from `config.yaml` and removes files from `temp/`. |
+| Mode | Flags | Behaviour | | --- | --- | --- | | Auto | none | Builds the default best-quality command and asks whether to download. | | Info | `--info` or `-i` | Shows available streams, metadata and the suggested filename without downloading. | | Action | `--action` or `-a` | Builds a command without automatic stream selectors so `N_m3u8DL-RE` can prompt for manual choices. | | List | `--list` or `-l` | Lists available episodes for supported show URLs and temporarily saves episode metadata while rendering. | | Export | `--export` or `-x` | With list mode, exports episode labels and URLs to a text file in `export`. | | Download selector | `--download` or `-d` | With supported show URLs, downloads a selected episode, season, or range by selector. | | Batch | `--batch` or `-b` | Imports episode URLs from all text files in `export` and downloads them as one queue. | | Quality | `--quality` or `-q` | With auto, download selector, or batch mode, selects a video height such as `720` and uses that height in the generated filename. | | Subtitles | `--subs` or `-s` | Keeps service subtitles where implemented. This may retain subtitle tracks in the downloaded file or save an external sidecar subtitle, depending on the service. | | Auto-confirm | `--yes` or `-y` | Automatically answers yes to download prompts for the current run. | | Clear cache | `--clear-cache` or `-c` | Clears known cached service tokens from `config.yaml` and removes files from `temp/`. |
 
 Examples:
 
-```powershell
+```
 python ozivine.py "https://www.9now.com.au/paramedics/season-5/episode-10"
 python ozivine.py "https://www.9now.com.au/paramedics/season-5/episode-10" -i
 python ozivine.py "https://www.9now.com.au/paramedics/season-5/episode-10" -a
@@ -321,17 +282,7 @@ Quality mode is useful when you want Ozivine to build the download command with 
 
 Subtitle mode is opt-in. Without `-s`, Ozivine drops manifest subtitle tracks with `--drop-subtitle all` and does not save external subtitle sidecars. With `-s`, manifest-based services use `--select-subtitle all`, while external-subtitle services save the available subtitle sidecar after a successful download.
 
-| Service | Subtitle source | Normal download | With `-s` / `--subs` |
-| --- | --- | --- | --- |
-| ABC iView | External sidecar | No sidecar subtitle is saved | Saves external subtitle sidecar |
-| 7Plus | Manifest | Drops subtitle tracks | Keeps/muxes manifest subtitles |
-| 9Now | External sidecar | No sidecar subtitle is saved | Saves external subtitle sidecar |
-| 10 | External sidecar | No sidecar subtitle is saved | Saves external subtitle sidecar |
-| SBS On Demand | External sidecar | No sidecar subtitle is saved | Saves external subtitle sidecar |
-| Brollie | Manifest | Drops subtitle tracks | Keeps/muxes manifest subtitles |
-| Maori+ | Manifest | Drops subtitle tracks | Keeps/muxes manifest subtitles |
-| ThreeNow | Manifest | Drops subtitle tracks | Keeps/muxes manifest subtitles |
-| TVNZ | Manifest | Drops subtitle tracks | Keeps/muxes manifest subtitles |
+| Service | Subtitle source | Normal download | With `-s` / `--subs` | | --- | --- | --- | --- | | ABC iView | External sidecar | No sidecar subtitle is saved | Saves external subtitle sidecar | | 7Plus | Manifest | Drops subtitle tracks | Keeps/muxes manifest subtitles | | 9Now | External sidecar | No sidecar subtitle is saved | Saves external subtitle sidecar | | 10 | External sidecar | No sidecar subtitle is saved | Saves external subtitle sidecar | | SBS On Demand | External sidecar | No sidecar subtitle is saved | Saves external subtitle sidecar | | Brollie | Manifest | Drops subtitle tracks | Keeps/muxes manifest subtitles | | Maori+ | Manifest | Drops subtitle tracks | Keeps/muxes manifest subtitles | | ThreeNow | Manifest | Drops subtitle tracks | Keeps/muxes manifest subtitles | | TVNZ | Manifest | Drops subtitle tracks | Keeps/muxes manifest subtitles |
 
 Auto-confirm mode is useful when you want Ozivine to run without the final `Y/N` prompt. Use `-y` for a single run, or set `download.auto_confirm: true` in `config.yaml` to make it the default. This also confirms download selector queues, so check the URL, selector, save path, proxy, and quality options carefully before enabling it globally.
 
@@ -349,7 +300,7 @@ Download selector mode is currently available for ABC iView, 7Plus, 9Now, 10, Br
 
 The clear-cache option is project-wide and does not require a service URL:
 
-```powershell
+```
 python ozivine.py --clear-cache
 ```
 
@@ -372,7 +323,7 @@ Python `__pycache__` folders contain bytecode files automatically created by Pyt
 
 TVNZ uses an email OTP login flow. Set your TVNZ account email in `config.yaml`:
 
-```yaml
+```
 credentials:
   tvnz: user@example.com:none
 ```

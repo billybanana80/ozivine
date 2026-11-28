@@ -33,6 +33,6 @@ proxy_providers:
   nordvpn:
     password: # Replace with your own Nord OpenVPN credentials
     server_map:
-      NZ: https://username:password@nz136.proxy.nordvpn.com:89 # Leave as is
+      NZ: https://username:password@nz143.proxy.nordvpn.com:89 # Leave as is
       AU: https://username:password@au1113.proxy.nordvpn.com:89 # Leave as is
     username: # Replace with your own Nord OpenVPN credentials
