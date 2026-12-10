@@ -1,14 +1,14 @@
 import base64
-import binascii
 import json
 import os
 import re
+import struct
 import subprocess
 import sys
 import time
 import uuid
 from datetime import datetime
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 from xml.etree import ElementTree as ET
 import jwt
 import requests
@@ -80,6 +80,137 @@ CATALOG_PARAMS = {
     "pf": "Regular",
     "allowpg": "true",
 }
+
+WIDEVINE_ID = bytes.fromhex("edef8ba979d64acea3c827dcd51d21ed")
+MAX_INIT_BYTES = 4 * 1024 * 1024
+
+
+def local_name(element):
+    return element.tag.rsplit("}", 1)[-1]
+
+
+def children(element, name):
+    return [child for child in element if local_name(child) == name]
+
+
+def widevine_boxes(data):
+    """Walk bounded ISO BMFF boxes, including version 0/1 PSSH boxes."""
+    found = []
+    offset = 0
+    while offset + 8 <= len(data):
+        size, kind = struct.unpack_from(">I4s", data, offset)
+        header = 8
+        if size == 1:
+            if offset + 16 > len(data):
+                break
+            size = struct.unpack_from(">Q", data, offset + 8)[0]
+            header = 16
+        elif size == 0:
+            size = len(data) - offset
+        if size < header or offset + size > len(data):
+            break
+        payload = data[offset + header:offset + size]
+        if kind == b"pssh" and len(payload) >= 24 and payload[4:20] == WIDEVINE_ID:
+            version = payload[0]
+            cursor = 20
+            if version == 1:
+                count = struct.unpack_from(">I", payload, cursor)[0]
+                cursor += 4 + 16 * count
+            if version in (0, 1) and cursor + 4 <= len(payload):
+                length = struct.unpack_from(">I", payload, cursor)[0]
+                if cursor + 4 + length == len(payload):
+                    found.append(base64.b64encode(data[offset:offset + size]).decode("ascii"))
+        elif kind in (b"moov", b"trak", b"mdia", b"minf", b"stbl", b"mvex"):
+            found.extend(widevine_boxes(payload))
+        offset += size
+    return found
+
+
+def manifest_psshs(root):
+    found = []
+    for protection in root.iter():
+        if local_name(protection) != "ContentProtection":
+            continue
+        for element in children(protection, "pssh"):
+            try:
+                raw = base64.b64decode("".join((element.text or "").split()), validate=True)
+                found.extend(widevine_boxes(raw))
+            except ValueError:
+                continue
+    return list(dict.fromkeys(found))
+
+
+def initialization_requests(root, manifest_url):
+    """Resolve inherited BaseURL and SegmentTemplate attributes per track."""
+    found = []
+
+    def visit(node, base_url, template, segment_list, segment_base, media_type, protected):
+        bases = children(node, "BaseURL")
+        if bases and bases[0].text:
+            base_url = urljoin(base_url, bases[0].text.strip())
+        templates = children(node, "SegmentTemplate")
+        if templates:
+            template = {**template, **templates[0].attrib}
+            segment_list = segment_base = None
+        lists = children(node, "SegmentList")
+        if lists:
+            segment_list = lists[0]
+            template = {}
+            segment_base = None
+        segments = children(node, "SegmentBase")
+        if segments:
+            segment_base = segments[0]
+            template = {}
+            segment_list = None
+        media_type = node.get("contentType") or node.get("mimeType") or media_type
+        protected = protected or bool(children(node, "ContentProtection"))
+        if local_name(node) == "Representation":
+            is_text = "text" in media_type or node.get("codecs", "").startswith(("wvtt", "stpp"))
+            if not protected or is_text:
+                return
+            if template.get("initialization"):
+                pattern = template["initialization"].replace("$$", "\0")
+                values = {"RepresentationID": node.get("id"), "Bandwidth": node.get("bandwidth")}
+                def substitute(match):
+                    value = values.get(match[1])
+                    if value is None:
+                        raise ValueError("DASH initialization template has an unresolved identifier")
+                    return str(value) if not match[2] else f"{int(value):0{int(match[2])}d}"
+                pattern = re.sub(r"\$(RepresentationID|Bandwidth)(?:%0(\d+)d)?\$", substitute, pattern)
+                if "$" in pattern:
+                    raise ValueError("Unsupported DASH initialization template token")
+                found.append((urljoin(base_url, pattern.replace("\0", "$")), None))
+            else:
+                segment = segment_list if segment_list is not None else segment_base
+                if segment is not None:
+                    init = children(segment, "Initialization")
+                    if init:
+                        found.append((urljoin(base_url, init[0].get("sourceURL") or ""), init[0].get("range")))
+            return
+        for child in node:
+            if local_name(child) in ("Period", "AdaptationSet", "Representation"):
+                visit(child, base_url, template, segment_list, segment_base, media_type, protected)
+
+    visit(root, manifest_url, {}, None, None, "", False)
+    return list(dict.fromkeys(found))
+
+
+def get_widevine_psshs(root, manifest_url, session):
+    found = manifest_psshs(root)
+    if found:
+        return found
+    for url, byte_range in initialization_requests(root, manifest_url):
+        headers = {"Range": f"bytes={byte_range}"} if byte_range else {}
+        with session.get(url, headers=headers, timeout=30, stream=True) as response:
+            response.raise_for_status()
+            data = bytearray()
+            for chunk in response.iter_content(chunk_size=65536):
+                data.extend(chunk)
+                if len(data) > MAX_INIT_BYTES:
+                    raise ValueError("DASH initialization segment exceeds 4 MiB")
+        found.extend(widevine_boxes(bytes(data)))
+    return list(dict.fromkeys(found))
+
 
 def first_name(value):
     if isinstance(value, list) and value:
@@ -559,42 +690,22 @@ class TVNZAPI:
     # DASH / Widevine
     # ------------------------------------------------------------------
 
-    def get_pssh(self, url_mpd):
+    def get_psshs(self, url_mpd):
         response = self.session.get(url_mpd, timeout=30)
         response.raise_for_status()
 
-        if b"<MPD" not in response.content[:3000]:
-            print(response.text[:1000])
+        try:
+            root = ET.fromstring(response.content)
+        except ET.ParseError as error:
+            raise ValueError("MPD request did not return valid XML. Check NZ proxy/session.") from error
+        if root.tag.rsplit("}", 1)[-1] != "MPD":
             raise ValueError("MPD request did not return a DASH manifest. Check NZ proxy/session.")
 
-        root = ET.fromstring(response.content)
+        return get_widevine_psshs(root, response.url or url_mpd, self.session)
 
-        cps = root.findall(".//{urn:mpeg:dash:schema:mpd:2011}ContentProtection")
-
-        # Prefer Widevine system ID.
-        for elem in cps:
-            scheme = (elem.attrib.get("schemeIdUri") or "").lower()
-            if "edef8ba9-79d6-4ace-a3c8-27dcd51d21ed" not in scheme:
-                continue
-
-            pssh = elem.find("{urn:mpeg:cenc:2013}pssh")
-            if pssh is not None and pssh.text:
-                pssh_data = pssh.text.strip()
-                base64.b64decode(pssh_data)
-                return pssh_data
-
-        # Fallback to first valid pssh.
-        for elem in cps:
-            pssh = elem.find("{urn:mpeg:cenc:2013}pssh")
-            if pssh is not None and pssh.text:
-                pssh_data = pssh.text.strip()
-                try:
-                    base64.b64decode(pssh_data)
-                    return pssh_data
-                except binascii.Error:
-                    continue
-
-        return None
+    def get_pssh(self, url_mpd):
+        """Keep compatibility with callers that expect a single PSSH."""
+        return next(iter(self.get_psshs(url_mpd)), None)
 
     def get_keys(self, pssh, lic_url):
         try:
@@ -821,18 +932,21 @@ def get_download_command(video_url, mode="auto", auto_download=False, quality=No
     video = api.get_video_from_url(video_url)
     mpd_url, lic_url = api.authorize_playback(video)
 
-    pssh = api.get_pssh(mpd_url)
-    if not pssh:
-        print(f"{bcolors.FAIL}Failed to extract PSSH data{bcolors.ENDC}")
+    pssh_values = api.get_psshs(mpd_url)
+    if not pssh_values:
+        print(f"{bcolors.FAIL}No Widevine PSSH found in the manifest or track initialization segments{bcolors.ENDC}")
         return
 
-    keys = api.get_keys(pssh, lic_url)
+    keys = list(dict.fromkeys(
+        key for pssh in pssh_values for key in api.get_keys(pssh, lic_url)
+    ))
     resolution = api.get_highest_resolution(mpd_url)
     formatted_file_name = build_filename(video, resolution)
 
     print(f"{bcolors.LIGHTBLUE}MPD URL: {bcolors.ENDC}{mpd_url}")
     print(f"{bcolors.RED}License URL: {bcolors.ENDC}{lic_url}")
-    print(f"{bcolors.LIGHTBLUE}PSSH: {bcolors.ENDC}{pssh}")
+    for pssh in pssh_values:
+        print(f"{bcolors.LIGHTBLUE}PSSH: {bcolors.ENDC}{pssh}")
 
     for key in keys:
         print(f"{bcolors.GREEN}KEYS: {bcolors.ENDC}--key {key}")
