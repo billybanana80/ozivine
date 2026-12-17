@@ -1004,14 +1004,36 @@ def get_show_page_data(url):
     except Exception:
         return {}
 
-    match = re.search(r"const showPageData = ({.*?});", response.text, re.DOTALL)
-    if not match:
+    return parse_movie_page_data(response.text)
+
+
+def parse_movie_page_data(page):
+    """Resolve the movie hero's play action, excluding related cards/trailers."""
+    decoder = json.JSONDecoder()
+    flight = nextjs_page_text(page)
+    for match in re.finditer(r'"hero"\s*:\s*', flight):
+        try:
+            hero, _ = decoder.raw_decode(flight, match.end())
+        except ValueError:
+            continue
+        if not isinstance(hero, dict) or not str(hero.get("heroUrlCode") or "").startswith("mv"):
+            continue
+        for action in hero.get("heroCtas") or []:
+            link = action.get("link") or ""
+            # Require the primary movie's own video route, rather than any tpv ID.
+            video = re.search(r"/" + re.escape(hero["heroUrlCode"]) + r"/video/(tpv[0-9a-z]+)(?:[/?#]|$)", link)
+            if video:
+                return {"video": {"genre": "Movies", "urlCode": video.group(1)}}
         return {}
 
-    try:
-        return json.loads(match.group(1))
-    except Exception:
-        return {}
+    match = re.search(r"\b(?:const|let|var)\s+showPageData\s*=\s*", page)
+    if match:
+        try:
+            data, _ = decoder.raw_decode(page, match.end())
+            return data if isinstance(data, dict) else {}
+        except ValueError:
+            pass
+    return {}
 
 def resolve_short_10_movie_video_id(url):
     data = get_show_page_data(url)
@@ -1042,14 +1064,65 @@ def ten_get(session, url, params=None):
 def parse_show_slug(series_url):
     parsed = urlparse(series_url.replace("10play.com.au", "10.com.au").strip())
     path_parts = [part for part in parsed.path.split("/") if part]
+    if path_parts and path_parts[0] in {"show", "sport"}:
+        path_parts = path_parts[1:]
     return path_parts[0] if path_parts else ""
 
 def looks_like_10_series_url(video_url):
     parsed = urlparse(video_url.replace("10play.com.au", "10.com.au").strip())
     path_parts = [part for part in parsed.path.split("/") if part]
-    return "10.com.au" in parsed.netloc and len(path_parts) == 1 and not path_parts[0].lower().startswith("tpv")
+    if path_parts and path_parts[0] in {"show", "sport"}:
+        path_parts = path_parts[1:]
+    is_show_path = len(path_parts) == 1 or (
+        len(path_parts) == 2 and re.fullmatch(r"(?:sh|spt)[0-9a-z]+", path_parts[1])
+    )
+    return parsed.hostname in {"10.com.au", "www.10.com.au"} and bool(is_show_path) and not path_parts[0].lower().startswith("tpv")
+
+
+def nextjs_page_text(page):
+    """Decode and join Flight text chunks without executing JavaScript."""
+    decoder = json.JSONDecoder()
+    chunks = []
+    for match in re.finditer(r"self\.__next_f\.push\(", page):
+        try:
+            chunk, _ = decoder.raw_decode(page, match.end())
+        except (ValueError, TypeError):
+            continue
+        if isinstance(chunk, list) and len(chunk) > 1 and chunk[0] == 1 and isinstance(chunk[1], str):
+            chunks.append(chunk[1])
+    return "".join(chunks)
+
+
+def extract_show_id_from_page(page):
+    """Read the show's own Next.js data, retaining support for legacy pages."""
+    decoder = json.JSONDecoder()
+    flight = nextjs_page_text(page)
+    match = re.search(r'"heroUrlCode"\s*:\s*"(sh[0-9a-z]+)"', flight)
+    if match:
+        return match.group(1)
+    for match in re.finditer(r'"parent"\s*:\s*', flight):
+        try:
+            parent, _ = decoder.raw_decode(flight, match.end())
+        except ValueError:
+            continue
+        if isinstance(parent, dict) and parent.get("type") == "show" and parent.get("urlCode"):
+            return parent["urlCode"]
+
+    match = re.search(r"\b(?:const|let|var)\s+showPageData\s*=\s*", page)
+    if match:
+        data, _ = decoder.raw_decode(page, match.end())
+        show_id = (data.get("video") or {}).get("showUrlCode") or (data.get("show") or {}).get("urlCode")
+        if show_id:
+            return show_id
+    raise ValueError("Show ID not found in 10 Next.js or legacy page data.")
 
 def extract_show_id_from_html(session, series_url):
+    video_match = re.search(r"/(tpv[0-9a-z]+)(?:/|$)", urlparse(series_url).path)
+    if video_match:
+        video = ten_get(session, "https://10.com.au/api/v1/videos/" + video_match.group(1))
+        if isinstance(video, dict) and video.get("showId"):
+            return video["showId"]
+
     html_headers = {
         "User-Agent": "Mozilla/5.0 (Ozivine)",
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -1057,16 +1130,7 @@ def extract_show_id_from_html(session, series_url):
     response = session.get(series_url.replace("10play.com.au", "10.com.au"), headers=html_headers, timeout=20)
     response.raise_for_status()
 
-    match = re.search(r"const showPageData = ({.*?});", response.text, re.DOTALL)
-    if not match:
-        raise ValueError("Failed to parse showPageData from 10 page.")
-
-    data = json.loads(match.group(1))
-    show_id = (data.get("video") or {}).get("showUrlCode") or (data.get("show") or {}).get("urlCode")
-    if not show_id:
-        raise ValueError("showUrlCode/urlCode not found in 10 page data.")
-
-    return show_id
+    return extract_show_id_from_page(response.text)
 
 def fetch_ten_endpoints(session):
     data = ten_get(session, TEN_CONFIG_URL, params={"SystemName": "tvos"})
@@ -1133,11 +1197,102 @@ def get_episode_url(show_slug, episode, season, episode_number, video_id):
         return urljoin("https://10.com.au", episode_path)
 
     if season and episode_number:
-        return f"https://10.com.au/{show_slug}/episodes/season-{season}/episode-{episode_number}/{video_id}"
+        return f"https://10.com.au/show/{show_slug}/season-{season}/episodes/video/{video_id}"
     return f"https://10.com.au/video/{video_id}"
+
+def sport_page_data(page, slug):
+    """Select this sport's detail data, excluding related content."""
+    decoder = json.JSONDecoder()
+    flight = nextjs_page_text(page)
+    for match in re.finditer(r'"data"\s*:\s*', flight):
+        try:
+            data, _ = decoder.raw_decode(flight, match.end())
+        except ValueError:
+            continue
+        if isinstance(data, dict) and data.get("section") == "sport" and data.get("slug") == slug:
+            return data
+    raise ValueError("Sport catalogue not found in 10 page data.")
+
+
+def iter_sport_items(session, endpoint):
+    """Read every catalogue page; fail rather than export a partial list."""
+    page = 1
+    seen = set()
+    while True:
+        response = session.get(endpoint, params={"page": page} if page > 1 else None, headers=headers, timeout=20)
+        response.raise_for_status()
+        data = response.json()
+        if not isinstance(data, dict) or not isinstance(data.get("items"), list):
+            raise ValueError("Invalid 10 sport catalogue response.")
+        items = data["items"]
+        ids = {find_video_id(item) for item in items} - {None}
+        if ids and not (ids - seen):
+            raise ValueError("10 sport pagination repeated a page; catalogue is incomplete.")
+        seen.update(ids)
+        yield from items
+        pagination = data.get("pagination") or {}
+        if not pagination.get("hasMore"):
+            return
+        if not items:
+            raise ValueError("10 sport catalogue ended before its final page.")
+        page += 1
+
+
+def collect_sport_details(series_url):
+    slug = parse_show_slug(series_url)
+    with requests.Session() as session:
+        response = session.get(series_url, headers=headers, timeout=20)
+        response.raise_for_status()
+        data = sport_page_data(response.text, slug)
+        hero = data.get("hero") or {}
+        sport_id = hero.get("heroUrlCode") or ""
+        if not re.fullmatch(r"spt[0-9a-z]+", sport_id):
+            raise ValueError("Sport ID missing from 10 catalogue.")
+        title = hero.get("heroTitle") or slug.replace("-", " ").title()
+        details, summaries, seen = [], [], set()
+        for tab in ("episodes", "extras"):
+            section = (data.get("tabSeasons") or {}).get(tab) or {}
+            for season in section.get("seasonOptions") or []:
+                season_id = season.get("urlCode")
+                if not season_id:
+                    continue
+                label = "Matches and Highlights" if tab == "episodes" else "Extras"
+                if len(section["seasonOptions"]) > 1:
+                    label += " - " + (season.get("label") or season_id)
+                print(f"{bcolors.LIGHTBLUE}{icons.ICON_WAITING} Retrieving sport {label.lower()}.....{bcolors.ENDC}")
+                endpoint = f"https://10.com.au/api/v3/web/sport/{sport_id}/season/{season_id}/{tab}"
+                number = 0
+                for item in iter_sport_items(session, endpoint):
+                    video_id = find_video_id(item)
+                    if not video_id or video_id in seen:
+                        continue
+                    seen.add(video_id)
+                    number += 1
+                    # List positions are separate from season/episode selectors:
+                    # sport match codes are not necessarily numeric episodes.
+                    item_title = item.get("title") or "Untitled video"
+                    path = (item.get("link") or {}).get("href")
+                    video_url = urljoin("https://10.com.au", path or f"/sport/{slug}/video/{video_id}")
+                    images = item.get("image") or []
+                    thumbnail = next((image.get("src") for image in images if image.get("src")), "Not Available")
+                    details.append({
+                        "Video URL": video_url, "Video ID": video_id,
+                        "Show Title": title, "Title": item_title,
+                        "Season": 0, "Season Label": label,
+                        "Episode": 0, "Episode Label": str(number),
+                        "Date Aired": format_date(item.get("startDate") or item.get("datePublished")),
+                        "Description": item.get("synopsis") or "Not Available",
+                        "Thumbnail": thumbnail, "Sort Episode": number,
+                        "Content Type": "Sport",
+                    })
+                    summaries.append(f"{title} {label} Item {number} ID: {video_id}")
+    return slug, {"Episode Summary": summaries, "Episode Details": details}
+
 
 def collect_episode_details(series_url):
     series_url = series_url.replace("10play.com.au", "10.com.au").split("?", 1)[0]
+    if urlparse(series_url).path.startswith("/sport/") and not re.search(r"/tpv[0-9a-z]+(?:/|$)", urlparse(series_url).path):
+        return collect_sport_details(series_url)
     show_slug = parse_show_slug(series_url)
     if not show_slug:
         raise ValueError("Could not determine 10 show slug from the URL.")
@@ -1183,6 +1338,7 @@ def collect_episode_details(series_url):
                 video_data.get("tvShow")
                 or episode.get("tvShow")
                 or show_data.get("title")
+                or show_data.get("name")
                 or show_slug.replace("-", " ").title()
             )
             season = parse_int(video_data.get("season") or raw_season)
@@ -1205,6 +1361,8 @@ def collect_episode_details(series_url):
             thumbnail = (
                 video_data.get("imageUrl")
                 or video_data.get("posterImageUrl")
+                or episode.get("imageUrl")
+                or episode.get("posterImageUrl")
                 or (episode.get("cardImage") or {}).get("url")
                 or "Not Available"
             )
@@ -1251,7 +1409,8 @@ def export_episode_list_text(show_slug, episodes):
             episode_number = episode.get("Episode Label") or episode.get("Episode") or "-"
             title = episode.get("Title") or "-"
             url = episode.get("Video URL") or "-"
-            file.write(f"{label} Episode {episode_number} - {title}\n")
+            item_type = "Item" if episode.get("Content Type") == "Sport" else "Episode"
+            file.write(f"{label} {item_type} {episode_number} - {title}\n")
             file.write(f"{url}\n")
 
     return output_path
@@ -1274,11 +1433,14 @@ def print_episode_list(series_title, episodes):
         group_episodes.sort(key=lambda item: item.get("Sort Episode") or item.get("Episode") or 0)
 
     season_summary = ",  ".join(f"{label}({len(groups[label])})" for label in group_labels)
-    console.print(Rule(Text.assemble(("10 Series: ", f"bold {header_style}"), (series_title, "bold white")), style=header_style))
+    is_sport = episodes[0].get("Content Type") == "Sport"
+    heading = "10 Sport: " if is_sport else "10 Series: "
+    group_type = "Groups" if is_sport else "Seasons"
+    console.print(Rule(Text.assemble((heading, f"bold {header_style}"), (series_title, "bold white")), style=header_style))
     console.print()
     console.print(
         Text.assemble(
-            (f"{len(group_labels)} Seasons", label_style),
+            (f"{len(group_labels)} {group_type}", label_style),
             (f",  {season_summary}" if season_summary else "", "white"),
         )
     )
@@ -1291,7 +1453,8 @@ def print_episode_list(series_title, episodes):
         group_branch = "└─" if group_is_last else "├─"
         group_child_prefix = "   " if group_is_last else "│  "
         group_episodes = groups[label]
-        console.print(Text.assemble((f"{group_branch} ", tree_style), (f"{label}: ", label_style), (f"{len(group_episodes)} episodes", "white")))
+        item_type = "videos" if is_sport else "episodes"
+        console.print(Text.assemble((f"{group_branch} ", tree_style), (f"{label}: ", label_style), (f"{len(group_episodes)} {item_type}", "white")))
 
         for index, episode in enumerate(group_episodes):
             is_last = index == len(group_episodes) - 1
@@ -1323,7 +1486,8 @@ def list_show_episodes(series_url, export_list=False):
     try:
         console.print()
         print_episode_list(series_title, episodes)
-        print(f"\n{bcolors.OKGREEN}{icons.ICON_SUCCESS} Found {len(episodes)} episode(s){bcolors.ENDC}")
+        item_type = "video(s)" if episodes and episodes[0].get("Content Type") == "Sport" else "episode(s)"
+        print(f"\n{bcolors.OKGREEN}{icons.ICON_SUCCESS} Found {len(episodes)} {item_type}{bcolors.ENDC}")
         if export_list:
             export_path = export_episode_list_text(show_slug, episodes)
             print(f"{bcolors.OKGREEN}{icons.ICON_SUCCESS} Exported list: {export_path}{bcolors.ENDC}")
@@ -1420,6 +1584,8 @@ def get_series_episodes(series_url):
 
 def select_episodes(series_url, selector):
     parsed_selector = parse_download_selector(selector)
+    if urlparse(series_url).path.startswith("/sport/"):
+        raise LookupError("Sport catalogues use video URLs rather than season/episode selectors. Use -l -x to export videos, then download a video URL or use batch mode.")
     show_slug, episodes = get_series_episodes(series_url)
     selected = []
     for item in episodes:
@@ -1505,8 +1671,9 @@ def main(video_url, downloads_path, credentials, mode="auto", export_list=False,
     if token:
         if not video_id.lower().startswith("tpv"):
             is_short_show_page = looks_like_10_series_url(video_url)
+            is_movie_page = urlparse(video_url).path.startswith("/movie/")
             resolved_video_id = resolve_short_10_movie_video_id(video_url)
-            if not resolved_video_id and not is_short_show_page:
+            if not resolved_video_id and not is_short_show_page and not is_movie_page:
                 resolved_video_id = resolve_video_id_from_page(video_url)
             if resolved_video_id:
                 video_id = resolved_video_id
@@ -1514,6 +1681,9 @@ def main(video_url, downloads_path, credentials, mode="auto", export_list=False,
             elif is_short_show_page:
                 print(f"{bcolors.WARNING}{icons.ICON_WARNING} 10 series URLs need a flag.{bcolors.ENDC}")
                 print(f"{bcolors.YELLOW}{icons.ICON_INFO} Use -l to list episodes or -d with a selector to download from a series.{bcolors.ENDC}")
+                return
+            elif is_movie_page:
+                print(f"{bcolors.WARNING}{icons.ICON_WARNING} No playable video found on this 10 movie page.{bcolors.ENDC}")
                 return
 
         manifest_url, video_data = extract_video_details(video_id, token, video_url)
